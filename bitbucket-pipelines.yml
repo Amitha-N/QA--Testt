@@ -1,0 +1,116 @@
+# Bitbucket Pipelines — UI automation (Selenium + Chrome headless)
+#
+# This repo layout: automation lives under UI_Automation/. If you use a dedicated
+# repository whose root *is* UI_Automation, remove the `cd UI_Automation` lines
+# and set artifacts paths to `reports/**` and `src/screenshots/**`.
+#
+# Required repository variables (Repository settings → Pipelines → Repository variables).
+# Mark secrets as Secured; do not commit them.
+#   TEST_EMAIL, TEST_PASSWORD
+# Optional (see UI_Automation/tests/env.example and data/test_data.py):
+#   TEST_LOGIN_TYPE, TEST_ENVIRONMENT, TEST_BASE_URL, API_KEY, API_BASE_URL
+#
+# Slack (optional; after-script runs on pass or fail):
+#   SLACK_BOT_TOKEN + SLACK_CHANNEL_ID — upload reports/report.html via files.upload
+#     (Slack app needs chat:write and files:write; install app to the channel.)
+#   SLACK_WEBHOOK_URL — if no bot upload, post a short message + pipeline link only.
+#
+# Run: Pipelines → Run pipeline → Custom pipeline → ui-automation
+# Optional schedules: Repository settings → Pipelines → Schedules
+
+image: python:3.10-bookworm
+
+options:
+  max-time: 120
+
+definitions:
+  caches:
+    pip: ~/.cache/pip
+
+  steps:
+    - step: &ui-automation
+        name: UI automation (pytest / Chrome headless)
+        caches:
+          - pip
+        artifacts:
+          - UI_Automation/reports/**
+          - UI_Automation/src/screenshots/**
+          - UI_Automation/tests/screenshots/**
+          - UI_Automation/src/logs/**
+        script:
+          - set -euo pipefail
+
+          # Chrome for Selenium (amd64 runners). webdriver-manager supplies ChromeDriver.
+          - apt-get update
+          - apt-get install -y --no-install-recommends wget ca-certificates curl jq
+          - wget -q -O /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          - apt-get install -y --no-install-recommends /tmp/google-chrome.deb
+          - rm -f /tmp/google-chrome.deb
+          - google-chrome-stable --version
+
+          - cd UI_Automation
+          - python -m pip install --upgrade pip
+          - pip install -r requirements.txt
+
+          # RUN_HEADLESS_BROWSER must be true in CI: without rhq installed, conftest
+          # would otherwise pick the visible Chrome fixture.
+          - export RUN_HEADLESS_BROWSER=true
+          - export FAST_E2E=true
+          - export PYTHONUNBUFFERED=1
+          - export PYTHONPATH=".:src"
+
+          - |
+            if [ -z "${TEST_EMAIL:-}" ] || [ -z "${TEST_PASSWORD:-}" ]; then
+              echo "ERROR: Set secured repository variables TEST_EMAIL and TEST_PASSWORD."
+              exit 1
+            fi
+
+          # Scope: adjust path or markers (e.g. -m smoke) to match your workflow.
+          - pytest tests/e2e/ -v
+        after-script:
+          - |
+            set +e
+            REPORT_PATH="${BITBUCKET_CLONE_DIR}/UI_Automation/reports/report.html"
+            PIPELINE_URL="https://bitbucket.org/${BITBUCKET_WORKSPACE}/${BITBUCKET_REPO_SLUG}/pipelines/results/${BITBUCKET_BUILD_NUMBER}"
+            EXIT_CODE="${BITBUCKET_EXIT_CODE:-0}"
+            if [ "$EXIT_CODE" -eq 0 ]; then
+              STATUS="passed"
+              EMOJI=":white_check_mark:"
+            else
+              STATUS="failed"
+              EMOJI=":x:"
+            fi
+            COMMENT="${EMOJI} UI automation *${STATUS}* — \`${BITBUCKET_BRANCH}\` — <${PIPELINE_URL}|Pipeline #${BITBUCKET_BUILD_NUMBER}>"
+
+            if [ -n "${SLACK_BOT_TOKEN:-}" ] && [ -n "${SLACK_CHANNEL_ID:-}" ] && [ -f "$REPORT_PATH" ]; then
+              RESP=$(curl -sS -X POST \
+                -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
+                -F "channels=${SLACK_CHANNEL_ID}" \
+                -F "initial_comment=${COMMENT}" \
+                -F "file=@${REPORT_PATH}" \
+                -F "filename=pytest-report.html" \
+                -F "title=pytest-report.html" \
+                https://slack.com/api/files.upload)
+              if ! echo "$RESP" | jq -e '.ok == true' >/dev/null 2>&1; then
+                echo "Slack files.upload failed: $RESP"
+              fi
+            elif [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
+              export COMMENT
+              PAYLOAD=$(python3 -c 'import json,os; print(json.dumps({"text": os.environ["COMMENT"]}))')
+              curl -sS -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$SLACK_WEBHOOK_URL" || true
+            fi
+
+pipelines:
+  custom:
+    ui-automation:
+      - step: *ui-automation
+
+  # Uncomment to run the same job on the main branch after each push:
+  # branches:
+  #   main:
+  #     - step: *ui-automation
+
+  # Uncomment for pull requests (consumes more pipeline minutes):
+  # pull-requests:
+  #   "**":
+  #     - step: *ui-automation
