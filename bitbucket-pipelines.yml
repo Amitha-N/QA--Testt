@@ -17,6 +17,7 @@
 #   SLACK_WEBHOOK_URL — if no bot upload, post a short message + pipeline link only.
 #
 # Run: Pipelines → Run pipeline → Custom pipeline → ui-automation
+# Scope: tests/e2e/test_main_workflow.py only (--tenants=prod); extend the pytest line when needed.
 # Optional schedules: Repository settings → Pipelines → Schedules
 
 image: python:3.10-bookworm
@@ -53,15 +54,11 @@ definitions:
           - python -m pip install --upgrade pip
           - pip install -r requirements.txt
 
-          # RUN_HEADLESS_BROWSER must be true in CI: without rhq installed, conftest
-          # would otherwise pick the visible Chrome fixture.
-          - export RUN_HEADLESS_BROWSER=true
-          - export FAST_E2E=true
           - export PYTHONUNBUFFERED=1
           - export PYTHONPATH=".:src"
 
-          # Scope: adjust path or markers (e.g. -m smoke) to match your workflow.
-          - pytest tests/e2e/ -v
+          # RUN_HEADLESS_BROWSER required in CI (no rhq → conftest would use visible Chrome otherwise).
+          - FAST_E2E=true RUN_HEADLESS_BROWSER=true pytest tests/e2e/test_main_workflow.py --tenants=prod -v
         after-script:
           - |
             set +e
