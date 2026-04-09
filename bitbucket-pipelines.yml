@@ -4,11 +4,12 @@
 # repository whose root *is* UI_Automation, remove the `cd UI_Automation` lines
 # and set artifacts paths to `reports/**` and `src/screenshots/**`.
 #
-# Required repository variables (Repository settings → Pipelines → Repository variables).
-# Mark secrets as Secured; do not commit them.
-#   TEST_EMAIL, TEST_PASSWORD
-# Optional (see UI_Automation/tests/env.example and data/test_data.py):
-#   TEST_LOGIN_TYPE, TEST_ENVIRONMENT, TEST_BASE_URL, API_KEY, API_BASE_URL
+# Credentials: UI_Automation/data/test_data.py (CredentialsManager) loads TEST_EMAIL /
+# TEST_PASSWORD from the environment (.env locally, or Bitbucket repository variables in CI).
+# Validation and errors are handled there — no duplicate check in this YAML.
+# Forked PR builds: Bitbucket may omit secured repo variables.
+# Optional env (same module / tests/env.example): TEST_LOGIN_TYPE, TEST_ENVIRONMENT,
+# TEST_BASE_URL, API_KEY, API_BASE_URL
 #
 # Slack (optional; after-script runs on pass or fail):
 #   SLACK_BOT_TOKEN + SLACK_CHANNEL_ID — upload reports/report.html via files.upload
@@ -58,12 +59,6 @@ definitions:
           - export FAST_E2E=true
           - export PYTHONUNBUFFERED=1
           - export PYTHONPATH=".:src"
-
-          - |
-            if [ -z "${TEST_EMAIL:-}" ] || [ -z "${TEST_PASSWORD:-}" ]; then
-              echo "ERROR: Set secured repository variables TEST_EMAIL and TEST_PASSWORD."
-              exit 1
-            fi
 
           # Scope: adjust path or markers (e.g. -m smoke) to match your workflow.
           - pytest tests/e2e/ -v
