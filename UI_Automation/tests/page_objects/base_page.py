@@ -283,8 +283,44 @@ class UserProfile:
             popover_visible = False
             
             # Attempt to show popover with hover
+            candidates_menu_icon = None
             try:
-                ActionChains(self.driver).move_to_element(container).perform()
+                skip_li_hover = False
+                if menu.strip().lower() == "candidates":
+                    try:
+                        candidates_menu_icon = container.find_element(
+                            By.CSS_SELECTOR,
+                            "svg.side-menu-icon[data-icon='user-magnifying-glass'], "
+                            "svg[data-icon='user-magnifying-glass'].fa-user-magnifying-glass, "
+                            "svg[data-icon='user-magnifying-glass']",
+                        )
+                        self.driver.execute_script(
+                            "arguments[0].scrollIntoView({block: 'center'});",
+                            candidates_menu_icon,
+                        )
+                        ActionChains(self.driver).move_to_element(
+                            candidates_menu_icon
+                        ).pause(0.25).perform()
+                        time.sleep(0.2)
+                        popover_xpath = (
+                            "//div[contains(@class, 'new-side-menu-popover-container')]"
+                        )
+                        opened = any(
+                            el.is_displayed()
+                            for el in self.driver.find_elements(
+                                By.XPATH, popover_xpath
+                            )
+                        )
+                        if opened:
+                            skip_li_hover = True
+                            print(
+                                "Candidates popover visible after icon hover; "
+                                "skipping li-wide hover."
+                            )
+                    except NoSuchElementException:
+                        candidates_menu_icon = None
+                if not skip_li_hover:
+                    ActionChains(self.driver).move_to_element(container).perform()
                 time.sleep(0.5)
                 
                 # Check for popover - handle both variants (with children and without children)
@@ -299,6 +335,15 @@ class UserProfile:
                     # Try JS hover if regular hover failed
                     print(f"Standard hover failed for '{menu}', trying JavaScript hover")
                     try:
+                        if (
+                            menu.strip().lower() == "candidates"
+                            and candidates_menu_icon is not None
+                        ):
+                            self.driver.execute_script(
+                                "arguments[0].dispatchEvent(new MouseEvent('mouseover', {'bubbles':true}));",
+                                candidates_menu_icon,
+                            )
+                            time.sleep(0.35)
                         self.driver.execute_script(
                             "arguments[0].dispatchEvent(new MouseEvent('mouseover', {'bubbles':true}));", container
                         )

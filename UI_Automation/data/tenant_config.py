@@ -71,7 +71,7 @@ class TenantManager:
         "eu08": TenantConfig(
             id="eu08",
             name="EU08 Staging",
-            base_url="https://recruiter-flow.com/login",
+            base_url="https://recruiter-flow.com",
             environment="staging",
             enabled=True
         ),

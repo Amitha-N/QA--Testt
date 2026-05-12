@@ -1,5 +1,6 @@
 
 import os
+import uuid
 from typing import Dict, List
 import logging
 import faker
@@ -100,6 +101,14 @@ class FakerData:
 
     def get_last_name(self):
         return self.faker.last_name()
+
+    def get_unique_first_name(self) -> str:
+        """Faker first name with a short unique suffix (parallel runs / duplicate checks)."""
+        return f"{self.get_first_name()}_{uuid.uuid4().hex[:8]}"
+
+    def get_unique_last_name(self) -> str:
+        """Faker last name with a short unique suffix."""
+        return f"{self.get_last_name()}_{uuid.uuid4().hex[:8]}"
 
     def get_email(self):
         return self.faker.email()

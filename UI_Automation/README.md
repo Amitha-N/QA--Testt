@@ -16,7 +16,7 @@ UI_Automation/
 │   ├── 📁 integration/         # Integration tests
 │   ├── 📁 unit/                # Unit tests
 │   └── 📁 helpers/             # Test helper functions
-├── 📁 data/                    # Test data files
+├── 📁 data/                    # Test data files    
 ├── 📁 docs/                    # Documentation
 ├── 📁 logs/                    # Test execution logs
 ├── 📁 screenshots/             # Test failure screenshots

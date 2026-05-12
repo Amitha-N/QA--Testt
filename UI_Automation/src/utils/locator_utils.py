@@ -313,6 +313,26 @@ class CommonLocators:
         ],
         description="Settings navigation link"
     )
+
+    # Header settings (new-header / header): class settings-icon + cog SVG; some builds use fa-gear.
+    SETTINGS_GEAR_CLICKABLE = (
+        By.XPATH,
+        "//a[contains(@class,'settings-icon') and contains(@href,'settings')]"
+        " | //a[.//svg[contains(@class,'fa-gear') or contains(@class,'fa-cog') or @data-icon='gear' or @data-icon='cog']]"
+        " | //button[.//svg[contains(@class,'fa-gear') or contains(@class,'fa-cog')]]"
+        " | //*[@role='button'][.//svg[contains(@class,'fa-gear') or contains(@class,'fa-cog')]]",
+    )
+    SETTINGS_CUSTOM_FIELDS_NAV = (
+        By.XPATH,
+        "//nav[@data-testid='rf-settings-nav']//span[contains(@class,'rf-settings-tab__label')][normalize-space()='Custom fields']/ancestor::button[1]"
+        " | //span[contains(@class,'rf-settings-tab__label')][normalize-space()='Custom fields']/ancestor::button[1]"
+        " | //nav[@data-testid='rf-settings-nav']//li[@data-settings-tab-key='custom-fields']//button"
+        " | //nav[@data-testid='rf-settings-nav']//button[.//span[contains(normalize-space(.),'Custom fields')]]"
+        " | //a[contains(@href,'custom-fields')]"
+        " | //a[@data-testid='custom-fields']"
+        " | //ul//li//a[normalize-space()='Custom fields']"
+        " | //ul//li//a[contains(normalize-space(.),'Custom fields')]",
+    )
     
     CUSTOM_FIELDS_BUTTON = SmartLocator(
         primary=(By.CSS_SELECTOR, "a[data-testid='custom-fields']"),
@@ -356,3 +376,115 @@ def create_locator_for_element(element_type: str, **kwargs) -> SmartLocator:
         raise ValueError(f"Unsupported element type: {element_type}")
     
     return builders[element_type](**kwargs)
+
+
+class MoneyMoneyRangeLocators:
+    """
+    XPath tuples for Money / Money Range **candidate** custom fields E2E.
+
+    Settings: Candidate tab + ``Candidate field`` add button. Profile: entity
+    popup custom fields (``entity-popup-custom-field-container``), not JCCF modal.
+
+    Used by ``tests/unit/test_money_and_money_range.py``. Prefer these over
+    duplicating long XPath strings in test modules.
+    """
+
+    # Sidebar: prefer gear / href (no direct driver.get to /settings#… in tests).
+    SETTINGS_HREF = (By.XPATH, "//a[contains(@href,'/settings')][not(contains(@href,'custom-fields'))]")
+    SETTINGS_GEAR_SVG = (
+        By.XPATH,
+        "//svg[contains(@class,'fa-gear') or contains(@class,'fa-cog') or @data-icon='gear' or @data-icon='cog']",
+    )
+    SETTINGS_CLICKABLE_WITH_GEAR = CommonLocators.SETTINGS_GEAR_CLICKABLE
+    CUSTOM_FIELDS_SIDEBAR_LINK = CommonLocators.SETTINGS_CUSTOM_FIELDS_NAV
+    # Same as first branch of CUSTOM_FIELDS_SIDEBAR_LINK: ``<span class="rf-settings-tab__label">Custom fields</span>`` → parent ``button``.
+    CUSTOM_FIELDS_TAB_BY_LABEL = (
+        By.XPATH,
+        "//nav[@data-testid='rf-settings-nav']//span[contains(@class,'rf-settings-tab__label')][normalize-space()='Custom fields']/ancestor::button[1]",
+    )
+
+    # "Multiple Logins Detected!" — must click Proceed to continue on this device.
+    MULTIPLE_LOGINS_PROCEED = (
+        By.XPATH,
+        "//button[normalize-space()='Proceed'][ancestor::*[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'multiple logins')]]",
+    )
+
+    LABEL_ALLOW_DECIMAL = (
+        By.XPATH,
+        "//label[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'decimal')]",
+    )
+    LABEL_ALLOW_NEGATIVE = (
+        By.XPATH,
+        "//label[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'negative')]",
+    )
+
+    # Candidate profile: Custom fields block (EntityPopupCustomFields), not job-card JCCF.
+    ENTITY_POPUP_CUSTOM_FIELD_CONTAINER = (
+        By.XPATH,
+        "//div[@data-testid='entity-popup-custom-field-container']",
+    )
+    CANDIDATE_CF_PROFILE_EDIT_ICON = (
+        By.XPATH,
+        "//div[@data-testid='entity-popup-custom-field-container']"
+        "//div[contains(@class,'custom-field-action-icon-container')]"
+        "//span[@data-testid='edit-button']",
+    )
+    CANDIDATE_CF_EDIT_MODE = (By.XPATH, "//div[@data-testid='edit-mode']")
+    CANDIDATE_CF_SAVE_BTN = (
+        By.XPATH,
+        "//div[@data-testid='action-footer']//button[@data-testid='button-common.save']",
+    )
+
+    # Legacy / job-card JCCF (unused by candidate-field money E2E).
+    EXPAND_JOB_CANDIDATE_SECTION = (
+        By.XPATH,
+        ".//div[contains(@class,'expand-icon')]",
+    )
+    JCCF_EDIT_BUTTON = (By.XPATH, ".//span[@data-testid='edit-button']")
+
+    EDIT_JCCF_MAIN = (By.XPATH, "//div[@data-testid='rfEditJobCandidateCustomFieldsMain']")
+    JCCF_FOOTER_UPDATE_BTN = (
+        By.XPATH,
+        "//div[contains(@class,'rf-edit-job-candidate-custom-fields-footer')]//button",
+    )
+
+    ENTITY_POPUP_CLOSE_ICON = (
+        By.XPATH,
+        "//div[contains(@class,'entity-popup-container')]//div[contains(@class,'close-button')]//*[contains(@class,'close-icon')]",
+    )
+
+    EDIT_COLUMNS_HEADER = (By.XPATH, "//div[contains(@class,'choose-column-container')]")
+    EDIT_COLUMNS_MODAL_BODY = (By.XPATH, "//div[contains(@class,'modal')]//div[contains(@class,'system-field-view')]")
+    EDIT_COLUMNS_SAVE = (
+        By.XPATH,
+        "//div[contains(@class,'modal-footer')]//button[contains(@class,'create-button')]",
+    )
+
+    @staticmethod
+    def job_card_root_by_job_title(job_title: str):
+        return (
+            By.XPATH,
+            f"//div[contains(@class,'job-card')]//a[contains(@class,'job-name')][contains(.,\"{job_title}\")]/ancestor::div[contains(@class,'job-card')]",
+        )
+
+    @staticmethod
+    def jccf_field_row(field_title: str):
+        return (
+            By.XPATH,
+            f"//div[@data-testid='rfEditJobCandidateCustomFieldsMain']//li[@data-custom-field-title=\"{field_title}\"]",
+        )
+
+    @staticmethod
+    def candidate_profile_cf_field_row(field_title: str):
+        """Row inside profile custom-fields edit mode (``#edit-mode``)."""
+        return (
+            By.XPATH,
+            f"//div[@data-testid='edit-mode']//li[@data-custom-field-title=\"{field_title}\"]",
+        )
+
+    @staticmethod
+    def edit_columns_checkbox_label(field_name: str):
+        return (
+            By.XPATH,
+            f"//label[contains(@class,'checkbox-label') and normalize-space()=\"{field_name}\"]",
+        )

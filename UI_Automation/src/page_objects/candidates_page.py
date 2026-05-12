@@ -33,7 +33,46 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
     LAST_NAME_FIELD = (By.XPATH, "//*[@class='last-name-container']/input")
     EMAIL_FIELD = (By.XPATH, "//*[@class='common-email-input-container']/input")
     PHONE_FIELD = (By.XPATH, "//*[@class='common-phone-input-container']/div/input")
-    CREATE_BUTTON = (By.XPATH, "//button[contains(text(), 'Create candidate')]")
+    CREATE_BUTTON = (
+        By.XPATH,
+        "//button[contains(@class,'primary-button-wrapper')][contains(normalize-space(),'Create candidate')]"
+        " | //button[contains(text(), 'Create candidate')]",
+    )
+    # Add candidate form: ``<p class="field-label">ASSIGN TO JOB</p>`` + react-select combobox.
+    ASSIGN_TO_JOB_COMBOBOX = (
+        By.XPATH,
+        "//p[contains(@class,'field-label')]"
+        "[contains(translate(normalize-space(.),"
+        " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'assign to job')]"
+        "/following::input[@role='combobox'][1]",
+    )
+
+    def _find_visible_add_candidate_cf_search_input(self):
+        """
+        Add-candidate expanded CF panel search box:
+        ``input.search-input.rf-search-input-icon`` (placeholder e.g. *Search custom fields or categories*),
+        with legacy ``custom-field-search-input`` fallback.
+        """
+        locators = (
+            (By.CSS_SELECTOR, "input.search-input.rf-search-input-icon"),
+            (By.CSS_SELECTOR, "input.rf-search-input-icon"),
+            (
+                By.XPATH,
+                "//input[contains(@class,'rf-search-input-icon')]"
+                "[contains(translate(@placeholder,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),"
+                "'search custom fields')]",
+            ),
+            (By.XPATH, "//input[@placeholder='Search custom fields or categories']"),
+            (By.CSS_SELECTOR, "input.custom-field-search-input"),
+        )
+        for by, sel in locators:
+            try:
+                el = self.driver.find_element(by, sel)
+                if el.is_displayed():
+                    return el
+            except NoSuchElementException:
+                continue
+        return None
    
     def validate_and_fill_field(self, locator, text):
         """
@@ -108,22 +147,24 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
                 print("Attempting to wait for saving message to disappear (if it appeared)...")
                 # Wait for saving message to disappear (adjust timeout as needed)
                 # This will time out harmlessly if the message never appeared or disappeared quickly
-                WebDriverWait(self.driver, 0).until(EC.invisibility_of_element_located(self.SAVING_MESSAGE))
+                WebDriverWait(self.driver, 2).until(
+                    EC.invisibility_of_element_located(self.SAVING_MESSAGE)
+                )
                 print("Saving message disappeared or was not found (which is okay)." )
             except TimeoutException:
                 print("Saving message did not disappear within timeout (or never appeared). Continuing...")
 
             # Add a small delay before checking the warning
             print("Adding small delay before checking warning...")
-            time.sleep(0.5) # Added delay
+            time.sleep(0.35)
 
             # Wait for the status/warning message container AND validate its text
             try:
                 print("Waiting for warning message container with expected text...")
-                # Wait until the container is visible AND its text contains one of the expected warnings
                 # Using a condition that checks for partial text is often more robust
                 is_phone_field = (locator == self.PHONE_FIELD)
-                WebDriverWait(self.driver, 4 if is_phone_field else 3).until(
+                warn_timeout = 8 if is_phone_field else 14
+                WebDriverWait(self.driver, warn_timeout).until(
                     EC.text_to_be_present_in_element(self.STATUS_MESSAGE_CONTAINER, 'A profile with this') # Wait for partial expected text
                 )
                 print("Warning message container found with expected partial text.")
@@ -463,7 +504,181 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
             raise TimeoutException(f"Element not found in DOM within {timeout}s: {locator}")
         
     # Note: validate_activity_log_cards and add_mention methods are now inherited from ActivityMethods
-    
+
+    def select_assign_to_job_first_option(self, timeout=14) -> bool:
+        """
+        On **Add candidate**: open ASSIGN TO JOB (react-select) and pick the first real option.
+        """
+        try:
+            inp = WebDriverWait(self.driver, timeout).until(
+                EC.element_to_be_clickable(self.ASSIGN_TO_JOB_COMBOBOX)
+            )
+            self.driver.execute_script(
+                "arguments[0].scrollIntoView({block: 'center'});", inp
+            )
+            time.sleep(0.08)
+            try:
+                inp.click()
+            except (ElementClickInterceptedException, ElementNotInteractableException):
+                self.driver.execute_script("arguments[0].click();", inp)
+            time.sleep(0.12)
+            picked = False
+            try:
+                listbox = WebDriverWait(self.driver, 5).until(
+                    EC.presence_of_element_located(
+                        (
+                            By.XPATH,
+                            "//div[contains(@id,'react-select')][@role='listbox']",
+                        )
+                    )
+                )
+                for opt in listbox.find_elements(By.XPATH, ".//div[@role='option']"):
+                    if not opt.is_displayed():
+                        continue
+                    txt = (opt.text or "").strip()
+                    if not txt:
+                        continue
+                    low = txt.lower()
+                    if "select a job" in low or low == "select...":
+                        continue
+                    try:
+                        self.driver.execute_script(
+                            "arguments[0].scrollIntoView({block: 'center'});", opt
+                        )
+                        opt.click()
+                    except Exception:
+                        self.driver.execute_script("arguments[0].click();", opt)
+                    print(f"✅ Assign to job: selected option {txt!r}")
+                    time.sleep(0.08)
+                    picked = True
+                    return True
+            except TimeoutException:
+                print("⚠️ No job listbox; trying ArrowDown+Enter on assign-to-job control")
+            if not picked:
+                try:
+                    inp.click()
+                except Exception:
+                    self.driver.execute_script("arguments[0].click();", inp)
+                inp.send_keys(Keys.ARROW_DOWN)
+                time.sleep(0.06)
+                inp.send_keys(Keys.ENTER)
+                print("✅ Assign to job: committed via ArrowDown+Enter")
+                time.sleep(0.08)
+            return True
+        except Exception as e:
+            print(f"❌ select_assign_to_job_first_option: {e}")
+            self.take_screenshot("assign_to_job_first_option_failed.png")
+            return False
+
+    def show_add_candidate_custom_fields_section(self) -> bool:
+        """Click **Show custom fields** on the Add candidate page."""
+        try:
+            heading = WebDriverWait(self.driver, 8).until(
+                EC.element_to_be_clickable(
+                    (
+                        By.XPATH,
+                        "//div[contains(@class,'social-profile-heading')]"
+                        "[contains(translate(normalize-space(.),"
+                        " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'),"
+                        " 'custom field')]",
+                    )
+                )
+            )
+            self.driver.execute_script(
+                "arguments[0].scrollIntoView({block: 'center'});", heading
+            )
+            heading.click()
+            time.sleep(0.12)
+            WebDriverWait(self.driver, 8).until(
+                EC.any_of(
+                    EC.presence_of_element_located(
+                        (By.XPATH, "//li[@data-custom-field-title]")
+                    ),
+                    EC.presence_of_element_located(
+                        (By.CSS_SELECTOR, "input.search-input.rf-search-input-icon")
+                    ),
+                    EC.presence_of_element_located(
+                        (
+                            By.XPATH,
+                            "//input[contains(@placeholder,'Search custom fields or categories')]",
+                        )
+                    ),
+                    EC.presence_of_element_located(
+                        (By.CSS_SELECTOR, "input.custom-field-search-input")
+                    ),
+                )
+            )
+            return True
+        except TimeoutException:
+            self.take_screenshot("show_add_candidate_custom_fields_timeout.png")
+            return False
+        except Exception as e:
+            print(f"show_add_candidate_custom_fields_section: {e}")
+            self.take_screenshot("show_add_candidate_custom_fields_error.png")
+            return False
+
+    def fill_add_candidate_custom_field_money_by_title(
+        self, field_title: str, value: str, timeout: int = 9
+    ) -> bool:
+        """
+        With Add-candidate custom fields expanded: optional search bar, then fill Money CF
+        matched by ``data-custom-field-title``.
+        """
+        try:
+            safe = (field_title or "").replace("\\", "\\\\").replace('"', '\\"')
+            search = self._find_visible_add_candidate_cf_search_input()
+            if search is not None:
+                search.click()
+                try:
+                    search.clear()
+                except Exception:
+                    pass
+                search.send_keys(field_title[: min(len(field_title), 48)])
+                time.sleep(0.2)
+
+            # New add-entity CF UI: ``input#money-input-*`` / ``number-input`` + "Enter value..."; legacy: ``.money-control`` text input.
+            row_prefix = f"//li[contains(@data-custom-field-title,\"{safe}\")]"
+            money_input_xpaths = (
+                f"{row_prefix}//input[contains(@id,'money-input')]",
+                f"{row_prefix}//input[contains(@name,'money-input')]",
+                f"{row_prefix}//input[contains(@class,'number-input')]"
+                "[contains(translate(@placeholder,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'enter value')]",
+                f"{row_prefix}//div[contains(@class,'money-control')]//input[@type='text']",
+            )
+            inp = None
+            last_err: TimeoutException | None = None
+            for xp in money_input_xpaths:
+                try:
+                    inp = WebDriverWait(self.driver, max(4, timeout // len(money_input_xpaths))).until(
+                        EC.element_to_be_clickable((By.XPATH, xp))
+                    )
+                    break
+                except TimeoutException as err:
+                    last_err = err
+                    continue
+            if inp is None:
+                raise TimeoutException(
+                    f"No money input found for field title {field_title!r} "
+                    f"(tried money-input / number-input / money-control). "
+                    f"{last_err!s}"
+                )
+
+            self.driver.execute_script(
+                "arguments[0].scrollIntoView({block: 'center'});", inp
+            )
+            inp.click()
+            try:
+                inp.clear()
+            except Exception:
+                pass
+            inp.send_keys(str(value))
+            time.sleep(0.06)
+            return True
+        except Exception as e:
+            print(f"fill_add_candidate_custom_field_money_by_title: {e}")
+            self.take_screenshot("fill_add_candidate_cf_money_failed.png")
+            return False
+
     def add_job_to_candidate(self, job_name, timeout=15):
         """
         Add a job to candidate
@@ -619,4 +834,304 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
             import traceback
             traceback.print_exc()
             self.take_screenshot(f'add_job_error_{job_name}')
+            return False
+
+    def open_candidates_edit_columns_modal(self, timeout: int = 10) -> bool:
+        """
+        Click the candidates grid **Edit columns** control (columns-3 / ``edit-column-icon`` SVG).
+        Waits until the *Search Fields* input for that panel is visible.
+        """
+        try:
+            wait = WebDriverWait(self.driver, timeout)
+            for loc in (
+                (By.CSS_SELECTOR, "svg.edit-column-icon"),
+                (By.CSS_SELECTOR, "svg.fa-columns-3.edit-column-icon"),
+                (By.XPATH, "//svg[contains(@class,'edit-column-icon')]"),
+                (By.XPATH, "//*[@data-icon='columns-3' and contains(@class,'edit-column-icon')]"),
+            ):
+                try:
+                    el = wait.until(EC.element_to_be_clickable(loc))
+                    self.driver.execute_script(
+                        "arguments[0].scrollIntoView({block:'center'});", el
+                    )
+                    try:
+                        el.click()
+                    except (ElementClickInterceptedException, ElementNotInteractableException):
+                        self.driver.execute_script("arguments[0].click();", el)
+                    time.sleep(0.15)
+                    wait.until(
+                        EC.visibility_of_element_located(
+                            (
+                                By.XPATH,
+                                "//input[contains(@class,'rf-search-input-icon')]"
+                                "[contains(@placeholder,'Search Field')]",
+                            )
+                        )
+                    )
+                    return True
+                except TimeoutException:
+                    continue
+            self.take_screenshot("edit_columns_icon_not_found.png")
+            return False
+        except Exception as exc:
+            print(f"open_candidates_edit_columns_modal: {exc}")
+            self.take_screenshot("edit_columns_open_failed.png")
+            return False
+
+    def edit_columns_search_field_name_and_save(self, field_name: str, timeout: int = 12) -> bool:
+        """
+        With **Edit columns** open: type ``field_name`` in *Search Fields*, then tick only the
+        ``checkbox-input`` that belongs to **that** field (among many rows), then **Save**.
+
+        Selection rule: walk ancestors from each checkbox; the correct box is the one that
+        sits under some ancestor whose text contains ``field_name`` and that subtree has
+        **exactly one** visible ``input.checkbox-input`` — the row for the searched column.
+        If the filter leaves a single visible checkbox, we still require ``field_name`` to
+        appear in the panel text before clicking it.
+        """
+        try:
+            wait = WebDriverWait(self.driver, timeout)
+            search_inp = None
+            for loc in (
+                (By.XPATH, "//input[@placeholder='Search Fields']"),
+                (
+                    By.XPATH,
+                    "//input[contains(@class,'rf-search-input-icon')]"
+                    "[contains(translate(@placeholder,"
+                    "'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'search field')]",
+                ),
+                (By.CSS_SELECTOR, "input.search-input.rf-search-input-icon"),
+            ):
+                try:
+                    el = wait.until(EC.visibility_of_element_located(loc))
+                    if el.is_displayed():
+                        search_inp = el
+                        break
+                except TimeoutException:
+                    continue
+            if not search_inp:
+                self.take_screenshot("edit_columns_search_input_missing.png")
+                return False
+
+            search_inp.click()
+            try:
+                search_inp.clear()
+            except Exception:
+                search_inp.send_keys(Keys.CONTROL + "a")
+                search_inp.send_keys(Keys.DELETE)
+            time.sleep(0.05)
+            search_inp.send_keys(field_name)
+            time.sleep(0.45)
+
+            # Panel is often NOT ``role=dialog`` / ``modal`` (portal, drawer, popover). Anchor
+            # from the Search Fields control: walk up until we find column checkboxes.
+            def _refind_search_anchor():
+                for loc in (
+                    (By.XPATH, "//input[@placeholder='Search Fields']"),
+                    (
+                        By.XPATH,
+                        "//input[contains(@class,'rf-search-input-icon')]"
+                        "[contains(translate(@placeholder,"
+                        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'search field')]",
+                    ),
+                    (By.CSS_SELECTOR, "input.search-input.rf-search-input-icon"),
+                ):
+                    try:
+                        el = self.driver.find_element(*loc)
+                        if el.is_displayed():
+                            return el
+                    except (NoSuchElementException, StaleElementReferenceException):
+                        continue
+                return None
+
+            checkbox_css = (
+                "input.checkbox-input[type='checkbox'], "
+                "input[type='checkbox'].checkbox-input, "
+                "input[type='checkbox'][class*='checkbox-input']"
+            )
+
+            def _click_checkbox(cb_el):
+                self.driver.execute_script(
+                    "arguments[0].scrollIntoView({block:'center'});", cb_el
+                )
+                if cb_el.is_selected():
+                    return
+                try:
+                    lbl = cb_el.find_element(By.XPATH, "./ancestor::label[1]")
+                    self.driver.execute_script("arguments[0].click();", lbl)
+                except NoSuchElementException:
+                    self.driver.execute_script("arguments[0].click();", cb_el)
+
+            def _visible_checkbox_inputs_in(container):
+                return [
+                    x
+                    for x in container.find_elements(By.CSS_SELECTOR, checkbox_css)
+                    if x.is_displayed()
+                ]
+
+            def _checkbox_is_for_searched_field(cb_el, fn: str) -> bool:
+                """
+                True when ``cb_el`` is the only visible column checkbox inside some ancestor
+                that also contains the field label text — i.e. the row for *this* search hit,
+                not another row among many ``checkbox-input`` nodes.
+                """
+                fn_l = (fn or "").strip().lower()
+                if not fn_l:
+                    return False
+                cur = cb_el
+                for _ in range(40):
+                    try:
+                        cur = cur.find_element(By.XPATH, "./..")
+                    except NoSuchElementException:
+                        break
+                    except StaleElementReferenceException:
+                        raise
+                    t = (cur.text or "").strip().lower()
+                    if fn_l not in t:
+                        continue
+                    vis = _visible_checkbox_inputs_in(cur)
+                    if len(vis) == 1 and vis[0] == cb_el:
+                        return True
+                return False
+
+            def _resolve_panel_from_fresh_search_input():
+                anchor = _refind_search_anchor()
+                if not anchor:
+                    return None
+                cur = anchor
+                for _ in range(40):
+                    try:
+                        cur = cur.find_element(By.XPATH, "./..")
+                    except NoSuchElementException:
+                        break
+                    except StaleElementReferenceException:
+                        raise
+                    try:
+                        tag = cur.tag_name
+                    except StaleElementReferenceException:
+                        raise
+                    if tag and tag.lower() == "html":
+                        break
+                    if cur.find_elements(By.CSS_SELECTOR, checkbox_css):
+                        return cur
+                try:
+                    roots = self.driver.find_elements(
+                        By.XPATH,
+                        "//*[contains(@class,'modal') or @role='dialog' "
+                        "or contains(translate(@class,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+                        "'abcdefghijklmnopqrstuvwxyz'),'drawer') "
+                        "or contains(translate(@class,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+                        "'abcdefghijklmnopqrstuvwxyz'),'popover')]",
+                    )
+                    return roots[-1] if roots else self.driver.find_element(By.TAG_NAME, "body")
+                except NoSuchElementException:
+                    return self.driver.find_element(By.TAG_NAME, "body")
+
+            for stale_retry in range(5):
+                try:
+                    panel = _resolve_panel_from_fresh_search_input()
+                    if panel is None:
+                        if stale_retry == 4:
+                            self.take_screenshot("edit_columns_no_checkbox_input.png")
+                            return False
+                        time.sleep(0.2)
+                        continue
+
+                    column_cbs = panel.find_elements(By.CSS_SELECTOR, checkbox_css)
+                    if not column_cbs:
+                        try:
+                            column_cbs = [
+                                el
+                                for el in self.driver.find_elements(
+                                    By.CSS_SELECTOR, checkbox_css
+                                )
+                                if el.is_displayed()
+                                and self.driver.execute_script(
+                                    "return arguments[0].contains(arguments[1]);",
+                                    panel,
+                                    el,
+                                )
+                            ]
+                        except Exception:
+                            column_cbs = []
+                    if not column_cbs:
+                        if stale_retry == 4:
+                            self.take_screenshot("edit_columns_no_checkbox_input.png")
+                            return False
+                        time.sleep(0.2)
+                        continue
+
+                    matched = False
+                    for cb in column_cbs:
+                        try:
+                            if not cb.is_displayed():
+                                continue
+                            if _checkbox_is_for_searched_field(cb, field_name):
+                                _click_checkbox(cb)
+                                matched = True
+                                break
+                        except StaleElementReferenceException:
+                            raise
+
+                    if not matched:
+                        visible = [c for c in column_cbs if c.is_displayed()]
+                        try:
+                            panel_txt = (panel.text or "").lower()
+                        except StaleElementReferenceException:
+                            raise
+                        if (
+                            len(visible) == 1
+                            and field_name.strip().lower() in panel_txt
+                        ):
+                            _click_checkbox(visible[0])
+                            matched = True
+
+                    if not matched:
+                        if stale_retry == 4:
+                            self.take_screenshot("edit_columns_checkbox_not_matched.png")
+                            return False
+                        time.sleep(0.2)
+                        continue
+
+                    save_btn = None
+                    candidates = self.driver.find_elements(
+                        By.XPATH,
+                        "//button[contains(@class,'custom-button')]"
+                        "[contains(@class,'create-button')]"
+                        "[contains(normalize-space(),'Save')]",
+                    )
+                    for b in reversed(candidates):
+                        try:
+                            if b.is_displayed():
+                                save_btn = b
+                                break
+                        except StaleElementReferenceException:
+                            continue
+                    if not save_btn:
+                        if stale_retry == 4:
+                            self.take_screenshot("edit_columns_save_button_missing.png")
+                            return False
+                        time.sleep(0.2)
+                        continue
+                    self.driver.execute_script(
+                        "arguments[0].scrollIntoView({block:'center'});", save_btn
+                    )
+                    try:
+                        save_btn.click()
+                    except (
+                        ElementClickInterceptedException,
+                        ElementNotInteractableException,
+                    ):
+                        self.driver.execute_script("arguments[0].click();", save_btn)
+                    time.sleep(0.35)
+                    return True
+
+                except StaleElementReferenceException:
+                    time.sleep(0.25)
+                    continue
+
+            return False
+        except Exception as exc:
+            print(f"edit_columns_search_field_name_and_save: {exc}")
+            self.take_screenshot("edit_columns_save_failed.png")
             return False

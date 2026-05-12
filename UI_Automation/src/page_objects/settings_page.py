@@ -13,6 +13,7 @@ from typing import Optional, List, Dict, Union
 from functools import wraps
 from selenium.webdriver import ActionChains
 from .base_page import UserProfile
+from ..utils.locator_utils import CommonLocators
 import re  # Added missing import for regular expressions
 from urllib.parse import urlparse
 
@@ -22,16 +23,16 @@ class SettingsPageConfig:
     # Timeouts - aggressively optimized for performance
     DEFAULT_TIMEOUT = 3  # Reduced from 8 to 5 seconds
     SHORT_TIMEOUT = 2   # Reduced from 3 to 2 seconds
-    LONG_TIMEOUT = 5    # Reduced from 12 to 8 seconds
+    LONG_TIMEOUT = 4
     DRAG_DROP_TIMEOUT = 4  # Reduced from 10 to 6 seconds
-    FORM_TIMEOUT = 4    # New: specific timeout for form operations
+    FORM_TIMEOUT = 3    # New: specific timeout for form operations
     
     # Retry settings
     MAX_RETRIES = 1  # Reduced from 2 to 1 for faster execution
     
     # Wait times - minimized
-    ANIMATION_WAIT = 0.1  # Reduced from 0.3
-    FORM_SETTLE_WAIT = 0.05  # Reduced from 0.1
+    ANIMATION_WAIT = 0.04
+    FORM_SETTLE_WAIT = 0.02
     CLICK_DELAY = 0.1  # New: minimal delay between clicks
     
     # Valid entity tabs
@@ -135,7 +136,7 @@ class SettingsPage(UserProfile):
         """Smart page refresh - only when needed for DOM stability."""
         try:
             # First try to wait for DOM stability
-            if self._wait_for_dom_stability(2):
+            if self._wait_for_dom_stability(1):
                 return True
             
             # If DOM not stable, do a targeted refresh
@@ -209,17 +210,36 @@ class SettingsPage(UserProfile):
 
     # Locators
     Custom_fields_BUTTON = (By.XPATH, "//*[@id='main-content-wrapper-id']/div/div/div[1]/ul/li[15]")
-    candidate_tab = (By.XPATH, "//div[contains(text(),'Candidate')]")
+    # Rare fallback when base URL cannot be parsed; must be a plain (By, str) for _wait_for_element
+    SETTINGS_BUTTON = (By.CSS_SELECTOR, "a[data-testid='settings'], a[href*='settings']")
+    candidate_tab = (
+        By.XPATH,
+        "//div[contains(@class,'rf-custom-fields-tabs-container')]"
+        "//div[contains(@class,'tabs-name-wrapper')][normalize-space()='Candidate']",
+    )
     job_tab = (By.XPATH, "//div[contains(text(),'Job')]")
     contact_tab = (By.XPATH, "//div[contains(text(),'Contact')]")
     company_tab = (By.XPATH, "//div[contains(text(),'Company')]")
     deal_tab = (By.XPATH, "//div[contains(text(),'Deal')]")
     placement_tab = (By.XPATH, "//div[contains(text(),'Placement')]")
-    job_candidate_tab = (By.XPATH, "//div[contains(text(),'Job Candidate')]")
+    job_candidate_tab = (
+        By.XPATH,
+        "//div[contains(@class,'rf-custom-fields-tabs-container')]"
+        "//div[contains(@class,'tabs-name-wrapper')][normalize-space()='Job Candidate']",
+    )
     name_input = (By.CSS_SELECTOR, "input[placeholder='Enter a field name']")
     field_type_dropdown = (By.XPATH, "//*[@id='rfCustomFieldEditMode']/div/div[1]/div[2]/div/div/div[2]/div")
     field_type_option = lambda self, text: (By.XPATH, f"//div[@id='react-select-4-listbox']//div[contains(text(),'{text}')]")
     save_button = (By.XPATH, "//button[contains(text(),'Save')]")
+    # Add/edit custom field footer (Button text may live in a child node).
+    CUSTOM_FIELD_FORM_SAVE = (
+        By.XPATH,
+        "//div[@id='rfCustomFieldEditMode']//button[@data-testid='save-button']",
+    )
+    CUSTOM_FIELD_FORM_SAVE_ALT = (
+        By.XPATH,
+        "//div[@data-testid='rf-add-edit-custom-field-container']//button[@data-testid='save-button']",
+    )
     STATUS_MESSAGE_CONTAINER = (By.XPATH, "//*[contains(@class, 'status-container')]/p")
 
     # Updated locators for single/multi-select input
@@ -256,57 +276,203 @@ class SettingsPage(UserProfile):
             self._safe_click(element, description)
             return True
 
+    def _try_click_by_locator(
+        self, locator, description: str, timeout: Optional[int] = None
+    ) -> bool:
+        timeout = timeout or self.config.LONG_TIMEOUT
+        try:
+            el = WebDriverWait(self.driver, timeout).until(
+                EC.element_to_be_clickable(locator)
+            )
+            self._safe_click(el, description)
+            return True
+        except Exception:
+            try:
+                el = WebDriverWait(self.driver, min(timeout, 8)).until(
+                    EC.presence_of_element_located(locator)
+                )
+                self.driver.execute_script(
+                    "arguments[0].scrollIntoView({block:'center'});", el
+                )
+                self.driver.execute_script("arguments[0].click();", el)
+                return True
+            except Exception:
+                return False
+
+    def _parse_base_url(self) -> Optional[str]:
+        u = self.driver.current_url
+        if u and "://" in u:
+            return u.split("/")[0] + "//" + u.split("/")[2]
+        return None
+
+    def _open_custom_fields_sidebar(self) -> bool:
+        """Settings left nav: Custom fields is a <button> under ``nav[data-testid=rf-settings-nav]`` (not an <a>)."""
+        try:
+            li = WebDriverWait(self.driver, 9).until(
+                EC.presence_of_element_located(
+                    (
+                        By.CSS_SELECTOR,
+                        "nav[data-testid='rf-settings-nav'] li[data-settings-tab-key='custom-fields']",
+                    )
+                )
+            )
+            self.driver.execute_script(
+                "arguments[0].scrollIntoView({block:'center'});", li
+            )
+            time.sleep(self.config.FORM_SETTLE_WAIT)
+        except Exception:
+            pass
+
+        try:
+            label = self.driver.find_element(
+                By.XPATH,
+                "//nav[@data-testid='rf-settings-nav']//span[contains(@class,'rf-settings-tab__label')][normalize-space()='Custom fields']",
+            )
+            self.driver.execute_script(
+                "arguments[0].scrollIntoView({block:'center'});", label
+            )
+            time.sleep(self.config.FORM_SETTLE_WAIT)
+        except Exception:
+            pass
+
+        locators = (
+            (
+                By.XPATH,
+                "//nav[@data-testid='rf-settings-nav']//span[contains(@class,'rf-settings-tab__label')][normalize-space()='Custom fields']/ancestor::button[1]",
+            ),
+            (
+                By.XPATH,
+                "//span[contains(@class,'rf-settings-tab__label')][normalize-space()='Custom fields']/ancestor::button[1]",
+            ),
+            (
+                By.CSS_SELECTOR,
+                "nav[data-testid='rf-settings-nav'] li[data-settings-tab-key='custom-fields'] button",
+            ),
+            (
+                By.XPATH,
+                "//nav[@data-testid='rf-settings-nav']//li[@data-settings-tab-key='custom-fields']//button",
+            ),
+            (
+                By.XPATH,
+                "//nav[@data-testid='rf-settings-nav']//button[.//span[contains(normalize-space(.),'Custom fields')]]",
+            ),
+        )
+        for loc in locators:
+            if self._try_click_by_locator(loc, "custom fields sidebar", timeout=12):
+                return True
+
+        try:
+            el = CommonLocators.CUSTOM_FIELDS_BUTTON.find_element(self.driver, timeout=8)
+            self._safe_click(el, "custom fields (SmartLocator)")
+            return True
+        except Exception as exc:
+            self.logger.debug("SmartLocator custom fields failed: %s", exc)
+
+        for loc in (
+            (By.CSS_SELECTOR, "a[data-testid='custom-fields']"),
+            (By.CSS_SELECTOR, "a[href*='custom-fields']"),
+            (By.XPATH, "//a[contains(@href,'custom-fields')]"),
+            (By.XPATH, "//nav//a[normalize-space()='Custom fields']"),
+            (By.XPATH, "//ul//li//a[contains(normalize-space(.),'Custom fields')]"),
+            self.Custom_fields_BUTTON,
+        ):
+            if self._try_click_by_locator(loc, "custom fields sidebar", timeout=10):
+                return True
+        return False
+
+    def _open_settings_from_shell(self) -> bool:
+        """Header / nav settings entry (SmartLocator + explicit locators)."""
+        try:
+            el = CommonLocators.SETTINGS_BUTTON.find_element(self.driver, timeout=8)
+            self._safe_click(el, "open settings (SmartLocator)")
+            return True
+        except Exception as exc:
+            self.logger.debug("SmartLocator settings failed: %s", exc)
+
+        locators = (
+            (By.CSS_SELECTOR, "a.settings-icon"),
+            (By.XPATH, "//a[contains(@class,'settings-icon')]"),
+            (By.XPATH, "//a[@href='/settings']"),
+            (By.XPATH, "//header//a[contains(@href,'/settings')][not(contains(@href,'custom-fields'))]"),
+            CommonLocators.SETTINGS_GEAR_CLICKABLE,
+            self.SETTINGS_BUTTON,
+        )
+        for loc in locators:
+            if self._try_click_by_locator(loc, "open settings", timeout=8):
+                return True
+        return False
+
     def _navigate_to_custom_fields(self):
-        """Navigate to the custom fields section if not already there."""
+        """Navigate to the custom fields section if not already there (sidebar XPath, no URL jump)."""
         try:
             current_url = self.driver.current_url
             self.logger.info(f"Starting navigation from: {current_url}")
-            
-            # Optimized: Check if we're already on custom fields page
+
             if "/settings" in current_url and "custom-fields" in current_url:
                 self.logger.info("Already on custom fields page")
                 return
-            
-            # Check if we're already on the settings page
+
             if "/settings" not in current_url:
-                self.logger.info("Not on settings page, attempting navigation...")
-                # Optimized: Use direct URL navigation as primary method (faster)
-                if current_url and "://" in current_url:
-                    base_url = current_url.split('/')[0] + '//' + current_url.split('/')[2]
-                    settings_url = f"{base_url}/settings"
-                    self.logger.info(f"Navigating directly to: {settings_url}")
-                    self.driver.get(settings_url)
-                    # Wait for page to be ready instead of fixed sleep
-                    WebDriverWait(self.driver, self.config.SHORT_TIMEOUT).until(
-                        lambda driver: driver.execute_script("return document.readyState") == "complete"
+                self.logger.info("Opening Settings from app shell via XPath")
+                if self._open_settings_from_shell():
+                    WebDriverWait(self.driver, 12).until(
+                        lambda d: "/settings" in d.current_url
                     )
                 else:
-                    # Fallback to settings button click
-                    settings_button = self._wait_for_element(
-                        self.SETTINGS_BUTTON, 
-                        timeout=self.config.SHORT_TIMEOUT,
-                        description="settings button"
+                    base_url = self._parse_base_url()
+                    if not base_url:
+                        raise TimeoutException(
+                            "Could not open Settings (no shell match, no base URL)"
+                        )
+                    self.logger.warning(
+                        "Settings header click failed; opening %s/settings#custom-fields",
+                        base_url,
                     )
-                    self._safe_click(settings_button, "settings button")
-                    # Optimized: Wait for URL change instead of fixed sleep
-                    WebDriverWait(self.driver, self.config.SHORT_TIMEOUT).until(
-                        lambda driver: "/settings" in driver.current_url
+                    self.driver.get(f"{base_url}/settings#custom-fields")
+                    WebDriverWait(self.driver, 12).until(
+                        lambda d: d.execute_script("return document.readyState")
+                        == "complete"
                     )
             else:
-                self.logger.info("Already on settings page")
-            
-            # Optimized: Use fast click for custom fields button
-            self._fast_click_if_available(
-                self.Custom_fields_BUTTON, 
-                "custom fields button"
+                self.logger.info("Already on settings URL")
+
+            WebDriverWait(self.driver, 10).until(
+                EC.presence_of_element_located(
+                    (By.CSS_SELECTOR, "nav[data-testid='rf-settings-nav']")
+                )
             )
-            
-            # Optimized: Wait for custom fields page to load instead of fixed sleep
-            WebDriverWait(self.driver, self.config.SHORT_TIMEOUT).until(
-                lambda driver: "custom-fields" in driver.current_url or 
-                               driver.find_elements(By.CSS_SELECTOR, "[data-testid*='custom-field'], .custom-field")
+
+            if "custom-fields" not in self.driver.current_url:
+                self.logger.info("Opening Custom fields via XPath")
+                if not self._open_custom_fields_sidebar():
+                    base_url = self._parse_base_url()
+                    if base_url:
+                        self.logger.warning(
+                            "Custom fields sidebar click failed; opening %s/settings#custom-fields",
+                            base_url,
+                        )
+                        self.driver.get(f"{base_url}/settings#custom-fields")
+                        WebDriverWait(self.driver, 10).until(
+                            lambda d: d.execute_script("return document.readyState")
+                            == "complete"
+                        )
+                    if "custom-fields" not in self.driver.current_url:
+                        raise TimeoutException(
+                            "Could not open Custom fields (sidebar and URL fallback)"
+                        )
+
+            wait_timeout = max(self.config.LONG_TIMEOUT, 8)
+            WebDriverWait(self.driver, wait_timeout).until(
+                lambda driver: "custom-fields" in driver.current_url
+                or len(
+                    driver.find_elements(
+                        By.CSS_SELECTOR,
+                        "[data-testid*='custom-field'], .custom-field",
+                    )
+                )
+                > 0
             )
-                
+
         except Exception as e:
             self.logger.error(f"Navigation to custom fields failed: {e}")
             raise
@@ -435,8 +601,8 @@ class SettingsPage(UserProfile):
         
         # Field types that don't require options but need form settling time
         elif field_type in [
-            "Text", "Number", "Date", "User", "Profile", "Phone", "Long Text", 
-            "Money", "Yes/No", "Date", "Short Text", "Rich Text"
+            "Text", "Number", "Date", "User", "Profile", "Phone", "Long Text",
+            "Money", "Money Range", "Yes/No", "Date", "Short Text", "Rich Text"
         ]:
             self.logger.debug(f"Field type '{field_type}' selected, allowing form to settle")
             time.sleep(self.config.FORM_SETTLE_WAIT)  # Allow any UI changes to complete
@@ -448,14 +614,63 @@ class SettingsPage(UserProfile):
             time.sleep(self.config.FORM_SETTLE_WAIT)  # Safety wait
             return True
 
+    def _click_custom_field_form_save(self) -> bool:
+        """
+        Click Save on the settings custom-field add/edit form.
+
+        The app uses ``data-testid='save-button'`` inside ``#rfCustomFieldEditMode``.
+        A global ``//button[contains(text(),'Save')]`` can miss the control (nested
+        text) or click the wrong Save elsewhere on the page.
+        """
+        try:
+            root = WebDriverWait(self.driver, self.config.LONG_TIMEOUT).until(
+                EC.presence_of_element_located((By.ID, "rfCustomFieldEditMode"))
+            )
+            self.driver.execute_script(
+                "arguments[0].scrollIntoView({block: 'end'});", root
+            )
+        except TimeoutException:
+            self.logger.debug("rfCustomFieldEditMode not present; will still try save locators.")
+
+        locators = (
+            self.CUSTOM_FIELD_FORM_SAVE,
+            self.CUSTOM_FIELD_FORM_SAVE_ALT,
+            (
+                By.XPATH,
+                "//div[@id='rfCustomFieldEditMode']//button[contains(@class,'custom-field-save-btn')]",
+            ),
+            (
+                By.XPATH,
+                "//div[@id='rfCustomFieldEditMode']//button[.//text()[normalize-space()='Save']]",
+            ),
+        )
+        for loc in locators:
+            try:
+                btn = WebDriverWait(self.driver, self.config.FORM_TIMEOUT).until(
+                    EC.element_to_be_clickable(loc)
+                )
+                self.driver.execute_script(
+                    "arguments[0].scrollIntoView({block: 'center'});", btn
+                )
+                try:
+                    btn.click()
+                except Exception:
+                    self.driver.execute_script("arguments[0].click();", btn)
+                self.logger.debug("Clicked custom-field form save: %s", loc)
+                return True
+            except TimeoutException:
+                continue
+        return False
+
     def _submit_form_and_validate(self, expected_error_message: Optional[str], field_name: Optional[str]) -> bool:
         """Submit the form and validate the result."""
-        # Optimized save button handling with fast click
         self.logger.debug("Attempting to click save button...")
         try:
-            # Try fast click first, fallback to form timeout if needed
-            self._fast_click_if_available(self.save_button, "save button", self.config.FORM_TIMEOUT)
-            
+            if not self._click_custom_field_form_save():
+                self._fast_click_if_available(
+                    self.save_button, "save button (global fallback)", self.config.FORM_TIMEOUT
+                )
+
             self.logger.debug("Save button clicked successfully")
             
             # Wait for any "Saving..." or "Processing..." message to disappear
@@ -535,7 +750,7 @@ class SettingsPage(UserProfile):
                 if any(msg.lower() in status_text.lower() for msg in success_messages):
                     self.logger.info(f"Custom field '{field_name}' created successfully.")
                     # Wait for DOM to stabilize after field creation
-                    self._wait_for_dom_stability(2)
+                    self._wait_for_dom_stability(1)
                     self._cleanup_after_success()
                     return True
                     
@@ -546,24 +761,79 @@ class SettingsPage(UserProfile):
                     return True
                     
                 # If no success detected, wait briefly and try again
-                time.sleep(0.5)  # Reduced wait time
+                time.sleep(0.04)
                 
             except TimeoutException:
                 self.logger.debug(f"Attempt {attempt + 1}: No status message found, retrying...")
                 # Try waiting briefly for slow operations
-                time.sleep(0.3)  # Reduced wait time
+                time.sleep(0.03)
                 continue
-        
-        # Final fallback: check if we're back to the main custom fields view (indicating success)
+
+        # Toast text varies; list view + add CTA are reliable after save.
+        if self._custom_field_save_success_dom_fallback(field_name):
+            self._cleanup_after_success()
+            return True
+
+        self.logger.error(
+            f"Success message not found after creating field '{field_name}' "
+            f"despite {self.config.MAX_RETRIES} attempts"
+        )
+        return False
+
+    def _custom_field_save_success_dom_fallback(self, field_name: Optional[str]) -> bool:
+        """
+        When status toasts are missed (timing/selector), infer success from the
+        settings custom-fields UI: new field row and/or add-CTA with edit form closed.
+
+        Modern UI uses ``button.rf-add-new-custom-field-button`` (e.g. "Candidate field"),
+        not the legacy "Create custom field" label.
+        """
         try:
-            create_buttons = self.driver.find_elements(By.XPATH, "//button[contains(text(), 'Create custom field')]")
-            if create_buttons and len(create_buttons) > 0:
-                self.logger.info(f"Custom field '{field_name}' appears to have been created (create button visible again).")
+            if field_name:
+                try:
+                    WebDriverWait(self.driver, 4).until(
+                        lambda d: any(
+                            e.is_displayed()
+                            for e in d.find_elements(
+                                By.XPATH,
+                                f"//p[contains(@class,'rf-cf-name')][normalize-space()=\"{field_name}\"]",
+                            )
+                        )
+                    )
+                    self.logger.info(
+                        "Custom field %r visible in settings list (DOM success).",
+                        field_name,
+                    )
+                    return True
+                except TimeoutException:
+                    pass
+        except Exception:
+            pass
+
+        try:
+            add_ctas = self.driver.find_elements(
+                By.CSS_SELECTOR, "button.rf-add-new-custom-field-button"
+            )
+            edit_shell = self.driver.find_elements(By.ID, "rfCustomFieldEditMode")
+            edit_open = any(e.is_displayed() for e in edit_shell)
+            if add_ctas and any(b.is_displayed() for b in add_ctas) and not edit_open:
+                self.logger.info(
+                    "Add-field CTA visible and add/edit form closed (DOM success)."
+                )
                 return True
         except Exception:
             pass
-            
-        self.logger.error(f"Success message not found after creating field '{field_name}' despite {self.config.MAX_RETRIES} attempts")
+
+        try:
+            legacy = self.driver.find_elements(
+                By.XPATH, "//button[contains(text(), 'Create custom field')]"
+            )
+            if legacy and any(b.is_displayed() for b in legacy):
+                self.logger.info("Legacy 'Create custom field' button visible (DOM success).")
+                return True
+        except Exception:
+            pass
+
         return False
 
     def _cleanup_after_success(self):
@@ -584,14 +854,21 @@ class SettingsPage(UserProfile):
             
             # Wait for DOM to properly reset after field creation
             WebDriverWait(self.driver, self.config.SHORT_TIMEOUT).until(
-                lambda driver: len(driver.find_elements(By.XPATH, "//button[contains(text(), 'Create custom field')]")) > 0
-                or driver.execute_script("return document.readyState") == "complete"
+                lambda d: len(d.find_elements(By.CSS_SELECTOR, "button.rf-add-new-custom-field-button")) > 0
+                or len(
+                    d.find_elements(By.XPATH, "//button[contains(text(), 'Create custom field')]")
+                )
+                > 0
+                or d.execute_script("return document.readyState") == "complete"
             )
-            
+
             # Check if we're still in a form state and try to get back to main view
             try:
-                # Look for create buttons to see if we're back to main view
-                create_buttons = self.driver.find_elements(By.XPATH, "//button[contains(text(), 'Create custom field')]")
+                create_buttons = self.driver.find_elements(
+                    By.CSS_SELECTOR, "button.rf-add-new-custom-field-button"
+                ) + self.driver.find_elements(
+                    By.XPATH, "//button[contains(text(), 'Create custom field')]"
+                )
                 if not create_buttons:
                     # We might still be in form view, try to escape
                     try:
@@ -1002,23 +1279,70 @@ class SettingsPage(UserProfile):
             return False
 
         self.logger.info(f"Creating or selecting category: '{category_name}'")
-        input_xpath = "//div[contains(@class, 'rf-custom-field-category-input')]//input[@role='combobox']"
+        input_xpaths = (
+            "//*[@data-testid='category-select']//input",
+            "//*[@data-testid='category-select']//input[@role='combobox']",
+            "//div[contains(@class, 'rf-custom-field-category-input')]//input",
+            "//div[contains(@class, 'rf-custom-field-category-input')]//input[@role='combobox']",
+        )
         options_xpath = "//*[contains(@id, 'react-select') and @role='listbox']/div"
 
         try:
-            category_input = self._wait_for_element(
-                (By.XPATH, input_xpath),
-                timeout=self.config.LONG_TIMEOUT,
-                description="category input field"
-            )
-            category_input.click()
+            try:
+                form = self.driver.find_element(By.ID, "rfCustomFieldEditMode")
+                self.driver.execute_script(
+                    "arguments[0].scrollIntoView({block: 'end'});", form
+                )
+            except NoSuchElementException:
+                pass
+
+            # Focus category control so the creatable combobox input mounts / is clickable.
+            for focus_loc in (
+                (By.XPATH, "//*[@data-testid='category-select']"),
+                (
+                    By.XPATH,
+                    "//div[contains(@class,'rf-custom-field-edit-categories-container')]",
+                ),
+            ):
+                try:
+                    el = WebDriverWait(self.driver, 2).until(
+                        EC.element_to_be_clickable(focus_loc)
+                    )
+                    self.driver.execute_script(
+                        "arguments[0].scrollIntoView({block: 'center'});", el
+                    )
+                    try:
+                        el.click()
+                    except Exception:
+                        self.driver.execute_script("arguments[0].click();", el)
+                    time.sleep(0.04)
+                    break
+                except TimeoutException:
+                    continue
+
+            category_input = None
+            for input_xpath in input_xpaths:
+                try:
+                    category_input = WebDriverWait(
+                        self.driver, self.config.LONG_TIMEOUT
+                    ).until(EC.element_to_be_clickable((By.XPATH, input_xpath)))
+                    break
+                except TimeoutException:
+                    continue
+            if category_input is None:
+                self.logger.error("Category combobox input not found with any known locator.")
+                return False
+            try:
+                category_input.click()
+            except Exception:
+                self.driver.execute_script("arguments[0].click();", category_input)
 
             # Try to find existing options
             try:
                 options = self._wait_for_elements(
                     (By.XPATH, options_xpath),
                     timeout=self.config.SHORT_TIMEOUT,
-                    description="category options"
+                    description="category options",
                 )
             except TimeoutException:
                 options = []
@@ -1039,17 +1363,51 @@ class SettingsPage(UserProfile):
             category_input.send_keys(Keys.ENTER)
             time.sleep(self.config.ANIMATION_WAIT)
 
-            # Verify category was created/selected
+            # Creatable menu: pick explicit option if Enter did not commit
+            try:
+                for opt in self.driver.find_elements(By.XPATH, options_xpath):
+                    try:
+                        t = opt.text.strip()
+                        if not t:
+                            continue
+                        if category_name.lower() in t.lower() and (
+                            "create" in t.lower() or t.lower() == category_name.lower()
+                        ):
+                            opt.click()
+                            self.logger.info(f"Selected creatable category option: {t!r}")
+                            time.sleep(self.config.ANIMATION_WAIT)
+                            break
+                    except StaleElementReferenceException:
+                        continue
+            except Exception:
+                pass
+
+            # Verify category was created/selected (react-select often clears input value)
+            current_value = ""
             try:
                 current_value = category_input.get_attribute("value") or ""
             except (StaleElementReferenceException, NoSuchElementException, AttributeError) as attr_err:
                 self.logger.warning(f"Could not fetch category input value reliably: {attr_err}")
-                current_value = ""
 
             if current_value.strip().lower() == category_name.strip().lower():
                 self.logger.info(f"Category '{category_name}' created or selected.")
             else:
-                self.logger.warning(f"Category field value '{current_value}' does not match expected '{category_name}'.")
+                try:
+                    single_labels = self.driver.find_elements(
+                        By.XPATH,
+                        "//*[@data-testid='category-select']//div[contains(@class,'single-value')]",
+                    )
+                    for el in single_labels:
+                        if el.is_displayed() and el.text.strip().lower() == category_name.strip().lower():
+                            current_value = el.text.strip()
+                            self.logger.info(f"Category '{category_name}' shown in single-value control.")
+                            break
+                except Exception:
+                    pass
+                if current_value.strip().lower() != category_name.strip().lower():
+                    self.logger.warning(
+                        f"Category field value {current_value!r} does not match expected {category_name!r}."
+                    )
 
             # Wait for category to appear in DOM
             try:
