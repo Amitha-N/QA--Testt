@@ -385,7 +385,7 @@ class MoneyMoneyRangeLocators:
     Settings: Candidate tab + ``Candidate field`` add button. Profile: entity
     popup custom fields (``entity-popup-custom-field-container``), not JCCF modal.
 
-    Used by ``tests/unit/test_money_and_money_range.py``. Prefer these over
+    Used by ``tests/unit/test_money_and_money_range.py`` (candidate Money list E2E). Prefer these over
     duplicating long XPath strings in test modules.
     """
 

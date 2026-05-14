@@ -2,6 +2,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.common.action_chains import ActionChains
 from .base_page import UserProfile
 from .profile_tabswithactivities import ProfileTabsAndActivities, ActivityMethods
 import re
@@ -163,8 +164,7 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
                 print("Waiting for warning message container with expected text...")
                 # Using a condition that checks for partial text is often more robust
                 is_phone_field = (locator == self.PHONE_FIELD)
-                warn_timeout = 8 if is_phone_field else 14
-                WebDriverWait(self.driver, warn_timeout).until(
+                WebDriverWait(self.driver, 4 if is_phone_field else 3).until(
                     EC.text_to_be_present_in_element(self.STATUS_MESSAGE_CONTAINER, 'A profile with this') # Wait for partial expected text
                 )
                 print("Warning message container found with expected partial text.")
@@ -950,17 +950,54 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
                 "input[type='checkbox'][class*='checkbox-input']"
             )
 
+            def _click_targets_for_checkbox(cb_el):
+                """Prefer real UI wrappers so React toggles state (input-only clicks often no-op)."""
+                targets = [cb_el]
+                for xp in (
+                    "./ancestor::div[contains(@class,'new-custom-checkbox-container')][1]",
+                    "./ancestor::div[contains(@class,'checkbox-input-wrapper')][1]",
+                    "./ancestor::div[contains(@class,'new-custom-checkbox')][1]",
+                    "./ancestor::label[contains(@class,'checkbox')][1]",
+                    "./ancestor::label[1]",
+                ):
+                    try:
+                        w = cb_el.find_element(By.XPATH, xp)
+                        if w not in targets:
+                            targets.append(w)
+                    except NoSuchElementException:
+                        continue
+                return targets
+
             def _click_checkbox(cb_el):
                 self.driver.execute_script(
                     "arguments[0].scrollIntoView({block:'center'});", cb_el
                 )
                 if cb_el.is_selected():
                     return
-                try:
-                    lbl = cb_el.find_element(By.XPATH, "./ancestor::label[1]")
-                    self.driver.execute_script("arguments[0].click();", lbl)
-                except NoSuchElementException:
-                    self.driver.execute_script("arguments[0].click();", cb_el)
+                targets = _click_targets_for_checkbox(cb_el)
+                for _round in range(4):
+                    if cb_el.is_selected():
+                        return
+                    for target in targets:
+                        try:
+                            self.driver.execute_script(
+                                "arguments[0].scrollIntoView({block:'center'});",
+                                target,
+                            )
+                            ActionChains(self.driver).move_to_element(target).pause(
+                                0.06
+                            ).click().perform()
+                        except Exception:
+                            try:
+                                self.driver.execute_script(
+                                    "arguments[0].click();", target
+                                )
+                            except Exception:
+                                pass
+                        time.sleep(0.07)
+                        if cb_el.is_selected():
+                            return
+                    time.sleep(0.12)
 
             def _visible_checkbox_inputs_in(container):
                 return [
@@ -968,6 +1005,79 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
                     for x in container.find_elements(By.CSS_SELECTOR, checkbox_css)
                     if x.is_displayed()
                 ]
+
+            def _checkbox_row_loose_match(cb_el, fn: str) -> bool:
+                """True if some modest-size ancestor row text clearly references ``fn``."""
+                fn_l = (fn or "").strip().lower()
+                if not fn_l:
+                    return False
+                parts = [p.lower() for p in fn.split() if len(p) >= 4]
+                last = parts[-1] if parts else ""
+                cur = cb_el
+                for _ in range(18):
+                    try:
+                        cur = cur.find_element(By.XPATH, "./..")
+                    except NoSuchElementException:
+                        break
+                    t = (cur.text or "").strip().lower()
+                    if not t or len(t) > 900:
+                        continue
+                    if fn_l in t:
+                        return True
+                    if len(last) >= 6 and last in t:
+                        return True
+                return False
+
+            def _pick_column_checkbox(panel_el, fn: str, cbs):
+                """Prefer strict single-checkbox row; else loose row match; else XPath."""
+                vis = [c for c in cbs if c.is_displayed()]
+                for cb in vis:
+                    if _checkbox_is_for_searched_field(cb, fn):
+                        return cb
+                loose = [cb for cb in vis if _checkbox_row_loose_match(cb, fn)]
+                if len(loose) == 1:
+                    return loose[0]
+                if len(loose) > 1:
+                    for cb in loose:
+                        if _checkbox_is_for_searched_field(cb, fn):
+                            return cb
+                    return loose[0]
+                safe = (fn or "").replace('"', "").replace("'", "")[:200]
+                if not safe:
+                    return None
+                for xp in (
+                    (
+                        ".//*[contains(normalize-space(),\""
+                        + safe
+                        + "\")]/ancestor::div[contains(@class,'new-custom-checkbox-container')][1]"
+                        "//input[contains(@class,'checkbox-input')][@type='checkbox']"
+                    ),
+                    (
+                        ".//*[contains(.,\""
+                        + safe
+                        + "\")]/ancestor::*[contains(@class,'checkbox')][1]"
+                        "//input[contains(@class,'checkbox-input')][@type='checkbox']"
+                    ),
+                ):
+                    try:
+                        el = panel_el.find_element(By.XPATH, xp)
+                        if el.is_displayed():
+                            return el
+                    except NoSuchElementException:
+                        continue
+                return None
+
+            def _ensure_checkbox_selected(cb_el, wait_sel_sec: float = 2.5) -> bool:
+                _click_checkbox(cb_el)
+                end = time.time() + wait_sel_sec
+                while time.time() < end:
+                    try:
+                        if cb_el.is_selected():
+                            return True
+                    except StaleElementReferenceException:
+                        return True
+                    time.sleep(0.08)
+                return False
 
             def _checkbox_is_for_searched_field(cb_el, fn: str) -> bool:
                 """
@@ -1062,16 +1172,9 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
                         continue
 
                     matched = False
-                    for cb in column_cbs:
-                        try:
-                            if not cb.is_displayed():
-                                continue
-                            if _checkbox_is_for_searched_field(cb, field_name):
-                                _click_checkbox(cb)
-                                matched = True
-                                break
-                        except StaleElementReferenceException:
-                            raise
+                    target_cb = _pick_column_checkbox(panel, field_name, column_cbs)
+                    if target_cb is not None:
+                        matched = _ensure_checkbox_selected(target_cb)
 
                     if not matched:
                         visible = [c for c in column_cbs if c.is_displayed()]
@@ -1083,8 +1186,7 @@ class CandidatesPage(UserProfile, ProfileTabsAndActivities, ActivityMethods):
                             len(visible) == 1
                             and field_name.strip().lower() in panel_txt
                         ):
-                            _click_checkbox(visible[0])
-                            matched = True
+                            matched = _ensure_checkbox_selected(visible[0])
 
                     if not matched:
                         if stale_retry == 4:

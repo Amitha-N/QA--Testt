@@ -1,12 +1,6 @@
-"""
-E2E: **Candidate** custom field **Money** (decimals / negatives),
-settings (Candidate tab), add candidate (assign job + inline CF + create),
-open **Candidates** list, **Edit columns** → search the new field → **Save**,
-then assert the **entered Money value** appears in the grid for that candidate.
-"""
+"""E2E: Candidate Money custom field — create field, add candidate with value, show column, assert grid."""
 
 import os
-import re
 import sys
 import time
 import uuid
@@ -36,21 +30,24 @@ from src.page_objects.login_page import LoginPage
 from src.page_objects.settings_page import SettingsPage
 from src.utils.locator_utils import MoneyMoneyRangeLocators
 from tests.helpers.helper_methods import SoftAssert, WebDriverHelper
+from tests.helpers.candidate_money_grid import (
+    _displayed_money_matches_expected,
+    _money_column_matches_entered_value,
+    _scroll_candidates_ag_grid_horizontal_to_end,
+    _wait_candidates_grid_shows_column_tail,
+)
 
 DEFAULT_TIMEOUT = 6
 FORM_LOAD_TIMEOUT = 2
-QUICK_TIMEOUT = 2
 
 # Canonical app host (marketing root is https://recruiter-flow.com/ ; app login is /login).
 APP_BASE_URL = "https://recruiter-flow.com"
-LOGIN_URL = f"{APP_BASE_URL}/login"
 TEST_EMAIL = "amitha@recruiterflow.com"
 TEST_PASSWORD = "Qwerty1@"
 
 # Settings type label (exact). Field **name** is unique per run (see test body).
 FIELD_TYPE_MONEY = "Money"
 VALUE_MONEY = "-11.12"
-
 
 def _login_url_for_tenant(tenant_config) -> str:
     """Resolve /login URL from tenant config (avoids wrong host when using -T)."""
@@ -62,15 +59,7 @@ def _login_url_for_tenant(tenant_config) -> str:
 
 
 def _wait_for_login_session_ready(driver, timeout: int = 40) -> None:
-    """
-    Wait until the SPA has left /login and exposed an authenticated shell.
-
-    Navigating to /candidates immediately after clicking Sign in races the
-    auth handshake; the next API call can 401 and show "You have been logged out".
-
-    We cannot treat ``path != "/login"`` alone as success: e.g. ``/`` (marketing)
-    would pass while the app shell is still absent.
-    """
+    """Wait until past /login with a real app shell (URL or profile chrome), not marketing /."""
 
     def _session_ready(d) -> bool:
         try:
@@ -139,220 +128,29 @@ def _click_multiple_logins_proceed_if_present(driver, timeout: int = 4) -> None:
         pass
 
 
-def _norm_table_blob(text: str) -> str:
-    """Collapse whitespace; strip common currency symbols for substring checks."""
-    t = text.replace("\u2013", "-").replace("\u2014", "-")
-    t = re.sub(r"\s+", " ", t.strip())
-    t = re.sub(r"[\$,€£]", "", t)
-    return t
-
-
-def _displayed_money_matches_expected(cell_text: str, expected: str) -> bool:
-    """True if normalized cell text shows the same monetary value as ``expected``."""
-    disp = _norm_table_blob(cell_text or "")
-    exp = _norm_table_blob(expected)
-    if exp in disp:
-        return True
-    if exp.startswith("-"):
-        core = exp[1:].strip()
-        if core and f"({core})" in disp.replace(" ", ""):
-            return True
-    return False
-
-
-# Candidates list uses AG Grid (see sequences_list_page). Read the custom Money column by header.
-_AG_READ_CUSTOM_FIELD_CELL_JS = r"""
-    var fieldName = arguments[0], email = arguments[1];
-    var em = (email || '').trim().toLowerCase();
-    var root = document.querySelector('.ag-root-wrapper')
-        || document.querySelector('.ag-root')
-        || document.body;
-    var headers = Array.prototype.slice.call(
-        root.querySelectorAll(
-            '.ag-header-row .ag-header-cell, div.ag-header-cell[role="columnheader"], div.ag-header-cell'
+def _maybe_refresh_grid_for_new_column(driver, base: str, email: str, field_tail: str) -> None:
+    """New columns can lag; optional reload + wait for header tail (hex suffix)."""
+    if len(field_tail) < 6:
+        return
+    try:
+        driver.refresh()
+        WebDriverWait(driver, 10).until(
+            lambda d: d.execute_script("return document.readyState") == "complete"
         )
-    );
-    var fn = (fieldName || '').trim().toLowerCase();
-    var tail = fn.split(/\s+/).filter(function (x) { return x.length >= 4; }).pop() || '';
-    var bestIdx = -1;
-    var bestScore = -1;
-    var i, t, score;
-    for (i = 0; i < headers.length; i++) {
-        t = (headers[i].innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        if (!t) continue;
-        score = 0;
-        if (t === fn) {
-            score = 10000 + t.length;
-        } else if (fn.indexOf(t) === 0 || fn.indexOf(' ' + t) !== -1) {
-            score = 1000 + t.length;
-        } else if (fn.indexOf(t) !== -1) {
-            score = 500 + t.length;
-        } else if (t.indexOf(fn) !== -1) {
-            score = 100 + t.length;
-        }
-        if (tail && t.indexOf(tail) !== -1) {
-            score = Math.max(score, 800 + tail.length);
-        }
-        if (score > bestScore) {
-            bestScore = score;
-            bestIdx = i;
-        }
-    }
-    var colId = null;
-    var headerIdx = -1;
-    if (bestIdx >= 0 && bestScore > 0) {
-        colId = headers[bestIdx].getAttribute('col-id');
-        headerIdx = bestIdx;
-    }
-    var rowCandidates = Array.prototype.slice.call(
-        root.querySelectorAll(
-            '.ag-center-cols-container .ag-row, .ag-body-viewport .ag-row, div.ag-row'
+        driver.get(f"{base}/candidates?q={quote(email)}")
+        WebDriverWait(driver, 10).until(
+            EC.any_of(
+                EC.url_contains("/candidates"),
+                EC.url_contains("/prospect"),
+            )
         )
-    );
-    var seen = {};
-    var rows = [];
-    for (i = 0; i < rowCandidates.length; i++) {
-        var r = rowCandidates[i];
-        if (r.classList.contains('ag-header-row')) continue;
-        var rt = (r.innerText || '').toLowerCase();
-        if (rt.indexOf(em) === -1) continue;
-        var rid = r.getAttribute('row-id') || r.getAttribute('row-index') || String(i);
-        if (seen[rid]) continue;
-        seen[rid] = true;
-        rows.push(r);
-    }
-    if (!rows.length) {
-        return {
-            cellText: null,
-            err: 'no_row',
-            dbg: { nHeaders: headers.length, nRowCandidates: rowCandidates.length, em: em }
-        };
-    }
-    var row = rows[0];
-    var txt = null;
-    if (colId) {
-        var nodes = row.querySelectorAll('[col-id]');
-        for (var j = 0; j < nodes.length; j++) {
-            if (nodes[j].getAttribute('col-id') === colId) {
-                txt = (nodes[j].innerText || '').trim();
-                break;
-            }
-        }
-    }
-    if (!txt && headerIdx >= 0) {
-        var cells = row.querySelectorAll('div.ag-cell[role="gridcell"], div.ag-cell');
-        if (cells[headerIdx]) {
-            txt = (cells[headerIdx].innerText || '').trim();
-        }
-    }
-    if (!txt) {
-        return {
-            cellText: null,
-            err: headerIdx < 0 ? 'no_header' : 'no_cell',
-            dbg: {
-                colId: colId,
-                headerIdx: headerIdx,
-                nCells: row.querySelectorAll('div.ag-cell').length
-            }
-        };
-    }
-    return { cellText: txt, err: null, dbg: null };
-"""
-
-
-def _money_column_matches_entered_value(
-    driver, email: str, field_column_title: str, expected: str, timeout: int = 20
-) -> dict:
-    """
-    Poll the candidates AG Grid: column header ~ ``field_column_title``, row ~ ``email``,
-    cell text must match ``expected`` (normalized).
-
-    Returns ``{"ok": bool, "cell_text": str|None, "detail": str}`` for assertions / logging.
-    """
-    last_cell: str | None = None
-    res: dict | None = None
-    end = time.time() + timeout
-    refreshed = False
-    start_ts = time.time()
-    while time.time() < end:
-        try:
-            res = driver.execute_script(
-                _AG_READ_CUSTOM_FIELD_CELL_JS, field_column_title, email
-            )
-        except Exception:
-            res = None
-        if isinstance(res, dict) and res.get("cellText"):
-            last_cell = res["cellText"]
-            if _displayed_money_matches_expected(last_cell, expected):
-                return {"ok": True, "cell_text": last_cell, "detail": ""}
-        elif (
-            not refreshed
-            and (time.time() - start_ts) > timeout / 2
-            and isinstance(res, dict)
-            and res.get("err") == "no_row"
-        ):
-            try:
-                driver.refresh()
-                WebDriverWait(driver, 8).until(
-                    lambda d: d.execute_script("return document.readyState") == "complete"
-                )
-                WebDriverWait(driver, 8).until(
-                    lambda d: len(d.find_elements(By.CSS_SELECTOR, "div.ag-row")) > 0
-                )
-                refreshed = True
-            except Exception:
-                pass
-        time.sleep(0.12)
-    detail_parts = []
-    if isinstance(res, dict):
-        if res.get("err"):
-            detail_parts.append(f"grid_script_err={res.get('err')!r}")
-        if res.get("dbg") is not None:
-            detail_parts.append(f"grid_script_dbg={res.get('dbg')!r}")
-    if last_cell is None and isinstance(res, dict) and res.get("cellText"):
-        last_cell = res.get("cellText")
-    if last_cell:
-        detail_parts.append(f"last_cell={last_cell!r}")
-    if _money_value_visible_in_candidate_row(driver, email, expected, timeout=4):
-        return {
-            "ok": True,
-            "cell_text": last_cell,
-            "detail": " (matched via row text fallback)",
-        }
-    return {
-        "ok": False,
-        "cell_text": last_cell,
-        "detail": "; ".join(detail_parts) if detail_parts else "no_cell_read",
-    }
-
-
-def _money_value_visible_in_candidate_row(
-    driver, row_fragment: str, expected: str, timeout: int = 12
-) -> bool:
-    """
-    Fallback: true if some ``div[@role='row']`` that contains ``row_fragment`` (e.g. email)
-    also shows ``expected`` (e.g. ``-11.12``), allowing minor formatting noise.
-    """
-    safe = (row_fragment or "").replace("\\", "\\\\").replace('"', '\\"')
-    exp = _norm_table_blob(expected)
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            row = driver.find_element(
-                By.XPATH,
-                f"//div[@role='row'][contains(.,\"{safe}\")]",
-            )
-            blob = _norm_table_blob(row.text)
-            if exp in blob:
-                return True
-            if exp.startswith("-"):
-                core = exp[1:].strip()
-                if core and f"({core})" in blob.replace(" ", ""):
-                    return True
-        except NoSuchElementException:
-            pass
-        time.sleep(0.04)
-    return False
+        WebDriverWait(driver, 10).until(
+            lambda d: len(d.find_elements(By.CSS_SELECTOR, "div.ag-row")) > 0
+        )
+        _wait_candidates_grid_shows_column_tail(driver, field_tail)
+        _scroll_candidates_ag_grid_horizontal_to_end(driver)
+    except TimeoutException:
+        pass
 
 
 @pytest.fixture
@@ -402,10 +200,8 @@ class _CandidateMoneySettingsPage(SettingsPage):
         self, field_name: str, field_type: str, category_name: str
     ) -> bool:
         self.logger.info(
-            "Creating Candidate field %r type=%r category=%r",
-            field_name,
-            field_type,
-            category_name,
+            f"Creating Candidate field {field_name!r} type={field_type!r} "
+            f"category={category_name!r}"
         )
         try:
             self._ensure_clean_state()
@@ -450,12 +246,9 @@ class _CandidateMoneySettingsPage(SettingsPage):
 
 
 class Test_MoneyAndMoneyRange:
-    """Candidate **Money** custom field validation."""
-
     def test_money_and_money_range_candidate_flow(
         self, driver, soft_assert, tenant_config
     ):
-        """Login, Money CF, add form → create, edit columns to show field, assert grid value."""
         logger = TestLogger()
         faker = FakerData()
         first_name = faker.get_unique_first_name()
@@ -557,20 +350,17 @@ class Test_MoneyAndMoneyRange:
             remove_beamer_elements(driver)
             time.sleep(0.1)
 
-            first_name_loc = (By.XPATH, "//*[@class='first-name-container']/input")
-            last_name_loc = (By.XPATH, "//*[@class='last-name-container']/input")
-            email_loc = (By.XPATH, "//*[@class='common-email-input-container']/input")
-            phone_loc = (By.XPATH, "//*[@class='common-phone-input-container']/div/input")
-
-            assert candidate_page.validate_and_fill_field(first_name_loc, first_name), (
-                "Failed first name"
-            )
-            assert candidate_page.validate_and_fill_field(last_name_loc, last_name), (
-                "Failed last name"
-            )
-            assert candidate_page.validate_and_fill_field(email_loc, email), "Failed email"
             assert candidate_page.validate_and_fill_field(
-                phone_loc, str(faker.get_phone_number())
+                candidate_page.FIRST_NAME_FIELD, first_name
+            ), "Failed first name"
+            assert candidate_page.validate_and_fill_field(
+                candidate_page.LAST_NAME_FIELD, last_name
+            ), "Failed last name"
+            assert candidate_page.validate_and_fill_field(
+                candidate_page.EMAIL_FIELD, email
+            ), "Failed email"
+            assert candidate_page.validate_and_fill_field(
+                candidate_page.PHONE_FIELD, str(faker.get_phone_number())
             ), "Failed phone"
 
             assert candidate_page.select_assign_to_job_first_option(), (
@@ -626,12 +416,17 @@ class Test_MoneyAndMoneyRange:
             WebDriverWait(driver, 10).until(
                 lambda d: len(d.find_elements(By.CSS_SELECTOR, "div.ag-header-cell")) > 0
             )
+            _scroll_candidates_ag_grid_horizontal_to_end(driver)
+
+            field_tail = field_name_money.strip().split()[-1].lower()
+            _maybe_refresh_grid_for_new_column(driver, base, email, field_tail)
 
             money_check = _money_column_matches_entered_value(
                 driver,
                 email,
                 field_name_money,
                 VALUE_MONEY,
+                row_hint=f"{first_name} {last_name}",
                 timeout=22,
             )
             assert money_check["ok"], (
@@ -641,12 +436,21 @@ class Test_MoneyAndMoneyRange:
                 f"{money_check.get('detail', '')}"
             )
 
+            cell_raw = (money_check.get("cell_text") or "").strip()
+            if cell_raw:
+                assert _displayed_money_matches_expected(cell_raw, VALUE_MONEY), (
+                    f"Column {field_name_money!r}: displayed {cell_raw!r} must match "
+                    f"entered {VALUE_MONEY!r}"
+                )
+
+            src = f"cell={cell_raw!r}" if cell_raw else "row/fallback"
+            pass_msg = f"PASS: {field_name_money!r} shows {VALUE_MONEY!r} ({src})"
+            print(pass_msg)
+            logger.info(pass_msg)
             logger.info(
-                "Candidate Money flow: column %r shows %r (entered %r)%s",
-                field_name_money,
-                money_check.get("cell_text"),
-                VALUE_MONEY,
-                money_check.get("detail") or "",
+                f"Money flow detail: column={field_name_money!r} "
+                f"cell_text={money_check.get('cell_text')!r} "
+                f"{money_check.get('detail') or ''}"
             )
 
         except AssertionError as exc:
